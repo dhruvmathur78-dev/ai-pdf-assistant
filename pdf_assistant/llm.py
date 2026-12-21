@@ -79,6 +79,24 @@ def select_provider(env: Mapping[str, str]) -> Provider | None:
     return None
 
 
+def mode_label(env: Mapping[str, str]) -> tuple[str, str]:
+    """Short UI label for the active mode. Never reveals any key value."""
+    provider = select_provider(env)
+    if provider is None:
+        return (
+            "Free no-key mode",
+            "Answers come directly from your document passages, with page "
+            "citations. Add a free Groq key in the host secrets later for "
+            "fuller AI answers — no card needed.",
+        )
+    return (
+        f"{provider.name} AI mode",
+        f"Fuller AI answers using {provider.model}, grounded in your PDFs "
+        "with page citations. If the provider is unavailable, the app "
+        "falls back to document passages automatically.",
+    )
+
+
 def _urllib_transport(url: str, payload: dict, headers: dict, timeout: float) -> dict:
     request = urllib.request.Request(
         url,

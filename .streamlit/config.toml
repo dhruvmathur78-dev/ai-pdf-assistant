@@ -1,0 +1,19 @@
+# AI PDF Assistant theme (Update 2).
+# A fixed light theme with dark text keeps contrast readable on every
+# device; custom blocks in app.py also set explicit text colours.
+# NOTE: .streamlit/secrets.toml is separate and must NEVER be committed
+# (it is already in .gitignore). This config file contains no secrets.
+
+[theme]
+base = "light"
+primaryColor = "#0E7C66"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EEF6F3"
+textColor = "#14231E"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
