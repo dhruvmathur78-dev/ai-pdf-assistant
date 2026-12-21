@@ -1,18 +1,7 @@
-# Virtual Environment
-.venv/
-venv/
-
-# Environment Variables
 .env
-
-# IDEs
-.idea/
-.vscode/
-
-# Python Cache
+.streamlit/secrets.toml
 __pycache__/
 *.pyc
-
-# OS Files
-.DS_Store
-Thumbs.db
+.venv/
+venv/
+.pytest_cache/

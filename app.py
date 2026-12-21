@@ -1,96 +1,195 @@
-import pdfplumber
-import streamlit as st
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
-from langchain_community.vectorstores import FAISS
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnablePassthrough
-from dotenv import load_dotenv
+"""AI PDF Assistant — Update 1: smart Q&A foundation.
+
+Upload one or more PDFs, ask questions, get answers with source file +
+page citations, summarize, and download the chat. Works with no API key
+(extractive mode); a free Groq key in host secrets enables fuller AI
+answers. Keys are read from Streamlit secrets / environment only and are
+never displayed or logged.
+"""
+
+from __future__ import annotations
+
 import os
 
-load_dotenv()
-st.header("📄 AI PDF Assistant")
+import streamlit as st
 
-with st.sidebar:
-    st.title("📂 Upload PDF")
-    file = st.file_uploader("Upload a PDF file and start asking questions", type="pdf")
+from pdf_assistant.core import (
+    MAX_FILES,
+    MAX_TOTAL_PAGES,
+    TfidfIndex,
+    chat_to_markdown,
+    process_uploads,
+)
+from pdf_assistant.llm import answer_question, select_provider, summarize
 
-#Extract contents from the PDF and chunk it
-if file is not None:
-    #extract text from it
-    with pdfplumber.open(file) as pdf:
-        text = ""
-        for page in pdf.pages:
-            text += page.extract_text() + "\n"
-    #st.write(text)
+st.set_page_config(page_title="AI PDF Assistant", page_icon="📄", layout="wide")
 
-    #Split text into chunks
-    text_splitter = RecursiveCharacterTextSplitter(
-        separators=["\n\n", "\n", ". ", " ", ""],
-        chunk_size=1000,
-        chunk_overlap=200
+
+def load_env() -> dict[str, str]:
+    """Read config from Streamlit secrets first, then environment."""
+    env: dict[str, str] = {}
+    for key in (
+        "GROQ_API_KEY", "GROQ_MODEL", "GROQ_BASE_URL",
+        "OPENAI_API_KEY", "OPENAI_MODEL", "OPENAI_BASE_URL",
+    ):
+        value = None
+        try:
+            value = st.secrets.get(key)  # type: ignore[attr-defined]
+        except Exception:
+            value = None
+        if not value:
+            value = os.getenv(key)
+        if value:
+            env[key] = str(value)
+    return env
+
+
+@st.cache_data(show_spinner=False)
+def process_cached(uploads: tuple[tuple[str, bytes], ...]):
+    """Cached by file content: reruns/questions never re-extract PDFs."""
+    return process_uploads(list(uploads))
+
+
+@st.cache_resource(show_spinner=False)
+def index_cached(chunk_keys: tuple[tuple[str, int, int], ...], chunks):
+    return TfidfIndex(list(chunks))
+
+
+def main() -> None:
+    env = load_env()
+    provider = select_provider(env)
+
+    st.title("📄 AI PDF Assistant")
+    st.caption(
+        "Upload PDFs, ask questions, and get answers with source page "
+        "citations. Coming next: explain the whole PDF as a cartoon animation."
     )
-    chunks = text_splitter.split_text(text)
-    #st.write(chunks)
+    if provider is None:
+        st.info(
+            "**Free no-key mode:** answers and summaries come directly from "
+            "your document passages, with citations. Add a free Groq key in "
+            "the host secrets later for fuller AI answers — no card needed."
+        )
+    else:
+        st.success(f"AI answers powered by {provider.name} ({provider.model}).")
 
-    #generating embeddings
-    embeddings = OpenAIEmbeddings(
-        model = "text-embedding-3-small",
-        api_key=os.getenv("OPENAI_API_KEY")
+    with st.sidebar:
+        st.header("📂 Your PDFs")
+        uploaded = st.file_uploader(
+            "Upload PDF files",
+            type="pdf",
+            accept_multiple_files=True,
+            help=f"Up to {MAX_FILES} PDFs, 25 MB each, {MAX_TOTAL_PAGES} pages total.",
+        )
+        st.caption(
+            f"Limits: {MAX_FILES} PDFs · 25 MB each · {MAX_TOTAL_PAGES} pages total. "
+            "Scanned/image PDFs need OCR (planned later)."
+        )
+
+    processed = None
+    index = None
+    if uploaded:
+        uploads = tuple((f.name, f.getvalue()) for f in uploaded)
+        with st.spinner("Reading PDFs…"):
+            processed = process_cached(uploads)
+        for message in processed.messages:
+            st.warning(message)
+        with st.sidebar:
+            for result in processed.files:
+                if result.duplicate_of:
+                    st.warning(f"**{result.name}** — duplicate of "
+                               f"{result.duplicate_of}, skipped.")
+                elif result.error:
+                    st.error(f"**{result.name}** — {result.error}")
+                else:
+                    st.write(
+                        f"✅ **{result.name}** — {result.pages} pages · "
+                        f"{result.chars:,} characters · {result.chunks} sections"
+                    )
+                    for warning in result.warnings:
+                        st.warning(f"{result.name}: {warning}")
+        if processed.chunks:
+            keys = tuple((c.source, c.page, c.index) for c in processed.chunks)
+            index = index_cached(keys, tuple(processed.chunks))
+
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    if "summary" not in st.session_state:
+        st.session_state.summary = None
+
+    doc_names = [f.name for f in processed.usable_files] if processed else []
+
+    col_summary, col_download, col_clear = st.columns(3)
+    with col_summary:
+        if st.button("📝 Summarize PDFs", disabled=not (processed and processed.chunks),
+                     use_container_width=True):
+            with st.spinner("Summarizing…"):
+                st.session_state.summary = summarize(processed.chunks, env)
+    with col_download:
+        st.download_button(
+            "⬇️ Download chat",
+            data=chat_to_markdown(st.session_state.messages, doc_names),
+            file_name="ai-pdf-assistant-chat.md",
+            mime="text/markdown",
+            disabled=not st.session_state.messages,
+            use_container_width=True,
+        )
+    with col_clear:
+        if st.button("🧹 Clear chat", disabled=not st.session_state.messages,
+                     use_container_width=True):
+            st.session_state.messages = []
+            st.session_state.summary = None
+            st.rerun()
+
+    summary = st.session_state.summary
+    if summary is not None:
+        st.subheader("Summary")
+        st.caption(f"Mode: {summary.mode}")
+        if summary.notice:
+            st.info(summary.notice)
+        st.markdown(summary.text)
+        if summary.sources:
+            with st.expander("Summary sources"):
+                for source in summary.sources:
+                    st.write(f"- {source['file']}, page {source['page']}")
+
+    st.subheader("Chat")
+    if not uploaded:
+        st.write("Upload a PDF from the sidebar to start asking questions.")
+    elif processed and not processed.chunks:
+        st.write("No readable text yet — check the file messages in the sidebar.")
+
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            if message.get("notice"):
+                st.info(message["notice"])
+            if message.get("sources"):
+                with st.expander("Sources"):
+                    for source in message["sources"]:
+                        st.write(f"**{source['file']}, page {source['page']}**")
+                        st.caption(source["text"][:400])
+
+    question = st.chat_input(
+        "Ask a question about your PDF(s)…",
+        disabled=not (processed and processed.chunks),
     )
-
-    #store embeddings in vector db
-    vector_store = FAISS.from_texts(chunks,embeddings)
-
-    #get user question
-    user_question = st.chat_input("Type your question here")
-
-    #generate answer
-    #question -> embeddings -> similiairty search -> results to LLM -> response (CHAIN)
-
-    def format_docs(docs):
-        return "\n\n".join([doc.page_content for doc in docs])
-
-    retriever = vector_store.as_retriever(
-        search_type="mmr",
-        search_kwargs={"k":4}
-    )
-
-    #define the LLM and prompts
-    llm = ChatOpenAI(
-        model="gpt-4o-mini",
-        temperature=0.3,
-        max_tokens=500,
-        api_key=os.getenv("OPENAI_API_KEY")
-    )
-
-    #provide the prompts
-    prompt = ChatPromptTemplate.from_messages([
-        ("system",
-         "You are a helpful assistant answering questions about a PDF document.\n\n"
-         "Guidelines:\n"
-         "1. Provide complete, well-explained answers using the context below.\n"
-         "2. Include relevant details, numbers, and explanations to give a thorough response.\n"
-         "3. If the context mentions related information, include it to give fuller picture.\n"
-         "4. Only use information from the provided context - do not use outside knowledge.\n"
-         "5. Summarize long information, ideally in bullets where needed\n"
-         "6. If the information is not in the context, say so politely.\n\n"
-         "Context:\n{context}"),
-        ("human", "{question}")
-    ])
+    if question and processed and index is not None:
+        st.session_state.messages.append({"role": "user", "content": question})
+        with st.spinner("Searching your PDFs…"):
+            retrieved = index.search(question, k=5)
+            result = answer_question(question, retrieved, env)
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": result.text,
+                "sources": result.sources,
+                "notice": result.notice,
+                "mode": result.mode,
+            }
+        )
+        st.rerun()
 
 
-    chain = (
-            {"context": retriever | format_docs, "question": RunnablePassthrough()}
-            | prompt
-            | llm
-            | StrOutputParser()
-    )
-
-    if user_question:
-        with st.chat_message("user"):
-            st.write(user_question)
-        response = chain.invoke(user_question)
-        with st.chat_message("assistant"):
-            st.write(response)
+if __name__ == "__main__":
+    main()
