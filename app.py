@@ -7,7 +7,9 @@ Update 2: polished UI, one-click sample PDFs, starter questions, mode
 indicator, deployment-ready theme.
 Update 3: cartoon storyboard — editable scenes explaining the whole PDF.
 Update 4: animated cartoon player — callouts reveal one by one with
-captions (voice/MP4 in Update 5; Groq key added at last).
+captions. Update 5: instant browser voice in the player plus
+downloadable narrated MP4 (16:9 / 9:16) with subtitles; voice is
+free/no-key, Groq key still added at last.
 
 Keys are read from Streamlit secrets / environment only and are never
 displayed or logged. Uploaded files are processed in memory for the
@@ -32,6 +34,13 @@ from pdf_assistant.core import (
 )
 from pdf_assistant.llm import answer_question, mode_label, select_provider, summarize
 from pdf_assistant.player import build_player_html
+from pdf_assistant.video import (
+    FORMATS,
+    VOICE_GENDERS,
+    render_video,
+    video_cache_key,
+    voice_for,
+)
 from pdf_assistant.sample import sample_documents, starter_questions
 from pdf_assistant.storyboard import (
     AUDIENCES,
@@ -183,13 +192,13 @@ def _set_storyboard(storyboard, signature) -> None:
 
 
 def render_storyboard(processed, env, ready, provider, signature) -> None:
-    """Updates 3-4: settings, animated player, editable scenes, downloads."""
+    """Updates 3-5: settings, player, voice/MP4, editable scenes."""
     st.subheader("🎬 Explain as Cartoon")
     st.caption(
         "Turn the whole PDF into editable cartoon scenes, check the "
         "script, then press Play in the animated player — callout "
-        "points reveal one by one with captions. Voice + MP4 download "
-        "comes in Update 5."
+        "points reveal one by one with captions and optional voice. "
+        "Then create a downloadable narrated MP4 below."
     )
     col_lang, col_aud, col_len, col_style = st.columns(4)
     with col_lang:
@@ -264,14 +273,94 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
     st.subheader("▶️ Watch cartoon")
     st.caption(
         "Press Play: each scene's callout points appear one by one "
-        "with captions and the source page. Timing is estimated from "
-        "the narration until voice sync arrives in Update 5."
+        "with captions and the source page. Turn Voice on in the "
+        "player to hear the narration instantly (free, uses your "
+        "device/browser voice)."
     )
     player_html = build_player_html(storyboard)
     if hasattr(st, "iframe"):  # Streamlit >= 1.5x; older hosts fall back
         st.iframe(player_html, height=840)
     else:
         components.html(player_html, height=840, scrolling=True)
+
+    # Update 5: downloadable narrated MP4 + subtitles.
+    st.subheader("🎙️ Voice + MP4 download")
+    st.caption(
+        "Create a real video file with narration voice, burned-in "
+        "captions, and subtitles. Voice is free (no key): Edge neural "
+        "voice first, Google voice as backup. Rendering can take a "
+        "minute or two on the free host — keep this tab open."
+    )
+    col_voice, col_format, col_caps = st.columns(3)
+    with col_voice:
+        voice_gender = st.selectbox(
+            "Narration voice",
+            VOICE_GENDERS,
+            format_func=lambda gender: voice_for(
+                storyboard.language, gender)["label"],
+            key="sb_voice_gender")
+    with col_format:
+        video_format = st.selectbox(
+            "Video format", list(FORMATS), key="sb_video_format")
+    with col_caps:
+        burned_captions = st.checkbox(
+            "Captions inside video", value=True, key="sb_burned_captions",
+            help="Burn the narration sentence into each frame. "
+                 "SRT/VTT subtitle files are always included.")
+    current_key = video_cache_key(
+        storyboard, voice_gender, video_format, burned_captions)
+    if st.button("🎬 Create MP4", type="primary", use_container_width=True):
+        progress_bar = st.progress(0.0, text="Starting video render…")
+
+        def _progress(fraction, message):
+            progress_bar.progress(fraction, text=message)
+
+        try:
+            result = render_video(
+                storyboard, gender=voice_gender, fmt=video_format,
+                burned_captions=burned_captions, progress=_progress)
+            st.session_state.video_result = {
+                "key": current_key,
+                "mp4": result.mp4_bytes,
+                "srt": result.srt,
+                "vtt": result.vtt,
+                "duration": result.duration_seconds,
+                "size_mb": result.size_mb,
+                "notice": result.notice,
+                "voice_status": result.voice_status,
+            }
+            progress_bar.progress(1.0, text="MP4 ready.")
+        except (ValueError, RuntimeError) as exc:
+            progress_bar.empty()
+            st.error(str(exc))
+    video = st.session_state.get("video_result")
+    if video and video.get("key") == current_key:
+        minutes_v, seconds_v = divmod(round(video["duration"]), 60)
+        st.success(
+            f"Your cartoon video is ready — {minutes_v} min "
+            f"{seconds_v:02d} sec · {video['size_mb']:.1f} MB.")
+        st.info(video["notice"])
+        st.video(video["mp4"])
+        col_mp4, col_srt, col_vtt = st.columns(3)
+        with col_mp4:
+            st.download_button(
+                "⬇️ Download MP4", data=video["mp4"],
+                file_name="cartoon-explainer.mp4", mime="video/mp4",
+                use_container_width=True)
+        with col_srt:
+            st.download_button(
+                "⬇️ Subtitles (SRT)", data=video["srt"],
+                file_name="cartoon-explainer.srt",
+                mime="application/x-subrip", use_container_width=True)
+        with col_vtt:
+            st.download_button(
+                "⬇️ Subtitles (VTT)", data=video["vtt"],
+                file_name="cartoon-explainer.vtt", mime="text/vtt",
+                use_container_width=True)
+    elif video:
+        st.info(
+            "The storyboard or video settings changed since the last "
+            "MP4 — press Create MP4 again to render the updated video.")
 
     col_md, col_json = st.columns(2)
     with col_md:
@@ -464,9 +553,9 @@ def main() -> None:
                 st.rerun()
         st.divider()
         st.markdown(
-            "**🎬 New:** explain the whole PDF as cartoon scenes and "
-            "watch them in the animated player below. Voice + MP4 "
-            "download (Update 5) comes next."
+            "**🎬 New:** explain the whole PDF as cartoon scenes, "
+            "watch them with voice in the animated player, and "
+            "download a narrated MP4 below."
         )
 
     uploads: list[tuple[str, bytes]] = []
@@ -618,9 +707,10 @@ def main() -> None:
             if provider is not None
             else "In free no-key mode, nothing leaves this app."
         )
-        + "<br>🎬 Cartoon storyboard + animated player with captions "
-        "are ready above (Updates 3-4); voice + MP4 download "
-        "(Update 5) comes next.</p>",
+        + "<br>🎬 Cartoon storyboard, animated player with voice, "
+        "and narrated MP4 download are ready above (Updates 3-5). "
+        "Narration text is sent to the free voice service only when "
+        "you press Create MP4.</p>",
         unsafe_allow_html=True,
     )
 

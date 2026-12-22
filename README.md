@@ -2,18 +2,19 @@
 
 Upload one or more PDFs, ask questions, and get answers with **source file
 + page citations**, summarize the whole document in key points, or
-**explain the whole PDF as editable cartoon scenes and watch them in
-an animated player**.
+**explain the whole PDF as editable cartoon scenes, watch them in
+an animated player with voice, and download a narrated MP4**.
 No PDF handy? Press **▶️ Try sample PDFs** and demo it in one click.
 
 > **Live demo:** https://ai-pdf-assistant-dhruv.streamlit.app/
 > (free no-key mode; the Groq key is added at last in host secrets)
 
 > **Cartoon explainer:** Update 3 adds the editable storyboard
-> (script → scenes) and Update 4 the animated player (callouts reveal
-> one by one with captions). Next: voice + MP4 download (Update 5) —
-> an original free version of the PDF-to-cartoon idea, similar in
-> spirit to DistilBook.
+> (script → scenes), Update 4 the animated player (callouts reveal
+> one by one with captions), and Update 5 voice + MP4 download
+> (instant browser voice in the player, plus a narrated MP4 with
+> subtitles) — an original free version of the PDF-to-cartoon idea,
+> similar in spirit to DistilBook.
 
 ## Preview
 
@@ -23,6 +24,22 @@ and a summary in one click.
 
 ## Features
 
+- **🎙️ Voice + MP4 download** — two free voice paths, no key needed.
+  In the player, **Voice: On** speaks the narration sentence by
+  sentence with the device/browser voice (Indian English / Hindi
+  chosen by storyboard language; Devanagari sentences use Hindi).
+  **Create MP4** renders a downloadable video server-side: narration
+  recorded with a free Edge neural voice (Indian English Neerja/
+  Prabhat, Hindi Swara/Madhur; Hinglish uses Indian English), Google
+  voice as automatic backup, and — if both are unreachable — captions
+  with a silent track and a clear notice, never fake voice. Frames
+  match the player (title bar, central visual, callouts revealing
+  with the active one highlighted, burned-in captions toggle, source
+  citation, progress), segment timing comes from the real voice
+  audio, and you get **MP4 (16:9 1280×720 or 9:16 720×1280) + SRT +
+  VTT subtitles** with an in-app preview. Rendering is capped
+  (14 scenes / 1000 narration words) and cached by storyboard hash,
+  so edits simply ask for a re-render.
 - **▶️ Watch cartoon (animated player)** — press Play and the scenes
   play on a 16:9 stage: own SVG cartoon visual per scene (teacher,
   flow arrows, diagram, comparison, timeline, checklist), numbered
@@ -31,10 +48,11 @@ and a summary in one click.
   Play/Pause, Previous/Next, Restart, seek bar, 1x/1.5x/2x speed,
   scene jump, and fullscreen. Style themes match the storyboard
   style (Cartoon Classroom / Hand-drawn Whiteboard / Motion
-  Explainer); animation respects reduced-motion settings. Timing is
-  estimated from narration length until voice sync (Update 5); the
-  player is one self-contained HTML file with no external assets, and
-  PDF text is escaped so it can never inject markup.
+  Explainer); animation respects reduced-motion settings. Player
+  timing is estimated from narration length and the optional browser
+  voice follows the same sentence schedule; the player is one
+  self-contained HTML file with no external assets, and PDF text is
+  escaped so it can never inject markup.
 - **🎬 Explain as Cartoon (storyboard)** — turn the whole PDF into
   editable cartoon scenes: choose language (English/Hindi/Hinglish),
   audience (Kids/Student/General), length (~1/3/5 minutes ≈ 5/8/12
@@ -83,7 +101,10 @@ PDFs / sample PDFs ──► pdfplumber (page-aware extraction)
          ──► or strict-JSON scenes from Groq/OpenAI when a key is set
              (validated; any failure falls back to extractive scenes)
          ──► animated player: SVG scene visuals + callout reveals timed
-             to narration sentences + captions (self-contained HTML)
+             to narration sentences + captions + browser voice
+         ──► MP4 export: free TTS per sentence (Edge → Google → silent)
+             ──► Pillow frames timed to real audio ──► ffmpeg H.264/AAC
+             ──► MP4 (16:9 / 9:16) + SRT/VTT subtitles
 ```
 
 Retrieval uses a small pure-Python TF-IDF index with cosine similarity.
@@ -103,7 +124,8 @@ pdf_assistant/
   llm.py                  Groq/OpenAI provider selection, mode label, grounded Q&A, summary
   sample.py               built-in sample PDFs (generated in code) + starter questions
   storyboard.py           cartoon scenes + callouts: extractive + LLM JSON, validation, edit/export
-  player.py               animated player: self-contained HTML/CSS/JS, SVG visuals, timing
+  player.py               animated player: self-contained HTML/CSS/JS, SVG visuals, browser voice
+  video.py                MP4 export: free TTS, Pillow frames, ffmpeg encode, SRT/VTT
 tests/                    automated tests (sample PDFs generated in code, LLM mocked)
 DEPLOYMENT.md             step-by-step free deployment guide
 ```
@@ -164,6 +186,12 @@ Or locally, copy `.env.example` to `.env` / export the variables:
   (pages covered / total) is shown, and full Hindi/Hinglish narration
   rewriting needs the Groq key added at last — no-key mode never
   fake-translates the document's sentences
+- MP4 narration text is sent to the free voice service (Edge/Google)
+  only when you press **Create MP4**; if both are unreachable the
+  video is produced with captions + silent audio and the app says so.
+  No font binary is committed, so Hindi text inside video frames
+  needs a Devanagari font on the host (voice and subtitles are
+  unaffected); the app notes this when it applies
 
 ## Tests
 
@@ -178,5 +206,5 @@ python -m pytest tests/ -q
 2. ✅ Better UI + sample PDFs + live Streamlit demo
 3. ✅ Cartoon storyboard: whole-PDF narration script you can edit
 4. ✅ Animated cartoon player with callout reveals + captions
-5. Voice narration + MP4 download
+5. ✅ Voice narration + MP4 download with subtitles
 6. Company-ready polish: bug hunt, demo video, architecture docs

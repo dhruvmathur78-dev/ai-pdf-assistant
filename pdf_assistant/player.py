@@ -7,8 +7,8 @@ with the narration sentences, captions bar, source citation footer,
 and play/pause/previous/next/restart/speed/seek/scene-jump controls.
 
 Timing is estimated from narration length (words per sentence share
-the scene's estimated seconds). Voice-synced timing and MP4 export are
-Update 5. Central visuals are original SVG/icon templates, not AI
+the scene's estimated seconds). Update 5 adds instant browser voice
+(speechSynthesis, sentence-synced); MP4 export lives in video.py. Central visuals are original SVG/icon templates, not AI
 artwork, and no DistilBook assets or text are used.
 
 Safety: storyboard text is embedded only as JSON with ``</`` escaped,
@@ -291,6 +291,8 @@ _PLAYER_TEMPLATE = r"""<!DOCTYPE html>
     background: var(--accent2, #f59e0b); transition: width .15s linear; }
   .empty-note { padding: 40px 24px; text-align: center; font-size: 18px;
     font-weight: 700; }
+  .voice-note { margin-top: 8px; font-size: 14px; font-weight: 650;
+    color: #3d5548; min-height: 20px; }
 
   @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); }
                       to { opacity: 1; transform: none; } }
@@ -365,9 +367,11 @@ __PREVIEW_BANNER__
       <option value="2">2x speed</option>
     </select>
     <button type="button" id="captionBtn" aria-pressed="true">Captions: On</button>
+    <button type="button" id="voiceBtn" aria-pressed="false">🔊 Voice: Off</button>
     <select id="sceneSel" aria-label="Jump to scene"></select>
     <button type="button" id="fullBtn">⛶ Fullscreen</button>
   </div>
+  <div class="voice-note" id="voiceNote" aria-live="polite"></div>
 </div>
 <script>
 "use strict";
@@ -381,6 +385,7 @@ const scenes = DATA.scenes || [];
 const totalSeconds = scenes.reduce((a, s) => a + s.estimated_seconds, 0);
 let sceneIndex = 0, sceneElapsed = 0, playing = false, speed = 1;
 let captionsOn = true, ended = false, lastTs = null, seeking = false;
+let voiceOn = false, spokenKey = "", voiceDirty = false;
 
 function fmt(sec) {
   sec = Math.max(0, Math.round(sec));
@@ -627,14 +632,26 @@ function updateFrame() {
   }
   $("sceneBar").style.width =
     (100 * t / Math.max(1, scene.estimated_seconds)) + "%";
+  speakCurrent(false);
 }
 
 function setPlaying(value) {
   playing = value;
   $("playBtn").textContent = playing ? "⏸ Pause" : "▶️ Play";
+  if (voiceOn && voiceSupported) {
+    if (!playing) {
+      window.speechSynthesis.pause();
+    } else if (window.speechSynthesis.paused
+               && window.speechSynthesis.speaking) {
+      window.speechSynthesis.resume();
+    } else {
+      voiceDirty = true;
+    }
+  }
   updateFrame();
 }
 function showEnd() {
+  stopVoice();
   ended = true;
   setPlaying(false);
   const last = scenes[scenes.length - 1];
@@ -643,6 +660,7 @@ function showEnd() {
   $("playBtn").textContent = "↻ Replay";
 }
 function goToScene(index, autoplay) {
+  stopVoice();
   sceneIndex = Math.max(0, Math.min(index, scenes.length - 1));
   sceneElapsed = 0;
   ended = false;
@@ -672,6 +690,72 @@ function tick(ts) {
   requestAnimationFrame(tick);
 }
 
+
+/* ---- instant browser voice (Update 5, free, no key) ---- */
+const voiceSupported = "speechSynthesis" in window;
+function sentenceLang(text) {
+  if (/[\u0900-\u097f]/.test(text || "")) return "hi-IN";
+  if (DATA.language === "Hindi") return "hi-IN";
+  return "en-IN";  // English and Hinglish: Indian English voice
+}
+function pickVoice(lang) {
+  if (!voiceSupported) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const prefix = lang.slice(0, 2).toLowerCase();
+  const matching = voices.filter((v) =>
+    (v.lang || "").toLowerCase().startsWith(prefix));
+  if (!matching.length) return null;
+  return matching.find((v) => (v.lang || "").toLowerCase() === lang.toLowerCase())
+    || matching.find((v) => /india|hindi/i.test(v.name || ""))
+    || matching[0];
+}
+function currentSentence() {
+  const scene = currentScene();
+  if (!scene) return null;
+  const t = Math.min(sceneElapsed, scene.estimated_seconds);
+  const index = Math.max(0, (scene.sentences || [])
+    .findIndex((seg) => t < seg.end));
+  const seg = (scene.sentences || [])[index]
+    || (scene.sentences || [])[scene.sentences.length - 1];
+  if (!seg) return null;
+  return {key: sceneIndex + ":" + index, text: seg.text};
+}
+function speakCurrent(force) {
+  if (!voiceOn || !voiceSupported || !playing || ended || seeking) return;
+  const current = currentSentence();
+  if (!current || !current.text) return;
+  if (!force && !voiceDirty && current.key === spokenKey) return;
+  voiceDirty = false;
+  spokenKey = current.key;
+  window.speechSynthesis.cancel();
+  const lang = sentenceLang(current.text);
+  const utterance = new SpeechSynthesisUtterance(current.text);
+  utterance.lang = lang;
+  const voice = pickVoice(lang);
+  if (voice) {
+    utterance.voice = voice;
+    $("voiceNote").textContent = "";
+  } else {
+    $("voiceNote").textContent = "No " +
+      (lang === "hi-IN" ? "Hindi" : "Indian English") +
+      " voice on this device — using the default voice. " +
+      "The MP4 download below always includes narration.";
+  }
+  utterance.rate = Math.max(0.5, Math.min(2, speed));
+  utterance.pitch = DATA.audience === "Kids" ? 1.15 : 1.0;
+  window.speechSynthesis.speak(utterance);
+}
+function stopVoice() {
+  if (voiceSupported) window.speechSynthesis.cancel();
+  spokenKey = "";
+  voiceDirty = true;
+}
+if (voiceSupported && window.speechSynthesis.onvoiceschanged !== undefined) {
+  window.speechSynthesis.onvoiceschanged = () => {
+    if (voiceOn && playing) speakCurrent(true);
+  };
+}
+
 /* ---- controls ---- */
 $("playBtn").addEventListener("click", () => {
   if (!scenes.length) return;
@@ -686,6 +770,7 @@ $("restartBtn").addEventListener("click", () => goToScene(0, playing));
 $("replayBtn").addEventListener("click", () => goToScene(0, true));
 $("speedSel").addEventListener("change", (e) => {
   speed = parseFloat(e.target.value) || 1;
+  if (voiceOn) { stopVoice(); updateFrame(); }
 });
 $("captionBtn").addEventListener("click", () => {
   captionsOn = !captionsOn;
@@ -693,10 +778,32 @@ $("captionBtn").addEventListener("click", () => {
   $("captionBtn").setAttribute("aria-pressed", String(captionsOn));
   updateFrame();
 });
+$("voiceBtn").addEventListener("click", () => {
+  if (!voiceSupported) {
+    $("voiceNote").textContent =
+      "Voice is not supported in this browser. " +
+      "Use the MP4 download below for narration.";
+    return;
+  }
+  voiceOn = !voiceOn;
+  $("voiceBtn").textContent = voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off";
+  $("voiceBtn").setAttribute("aria-pressed", String(voiceOn));
+  if (voiceOn) {
+    voiceDirty = true;
+    if (!playing && scenes.length && !ended) setPlaying(true);
+    else updateFrame();
+    if (!playing) $("voiceNote").textContent =
+      "Voice is on — press Play to hear the narration.";
+  } else {
+    stopVoice();
+    $("voiceNote").textContent = "";
+  }
+});
 $("sceneSel").addEventListener("change", (e) =>
   goToScene(Number(e.target.value), playing));
 $("seek").addEventListener("input", (e) => {
   seeking = true;
+  stopVoice();
   const target = totalSeconds * Number(e.target.value) / 1000;
   let acc = 0, index = 0;
   while (index < scenes.length - 1
@@ -713,7 +820,7 @@ $("seek").addEventListener("input", (e) => {
   updateFrame();
   setPlaying(wasPlaying);
 });
-$("seek").addEventListener("change", () => { seeking = false; });
+$("seek").addEventListener("change", () => { seeking = false; voiceDirty = true; updateFrame(); });
 if (document.fullscreenEnabled && playerEl.requestFullscreen) {
   $("fullBtn").addEventListener("click", () => {
     if (document.fullscreenElement) {

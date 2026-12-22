@@ -2,6 +2,7 @@
 
 Update 1: smart Q&A foundation. Update 2: sample documents + UI polish.
 Update 3: cartoon storyboard generation. Update 4: animated player.
+Update 5: browser voice + narrated MP4 export with subtitles.
 """
 
 from .core import (
@@ -14,6 +15,16 @@ from .core import (
 from .llm import AnswerResult, answer_question, mode_label, select_provider, summarize
 from .player import build_player_html, callout_schedule, sentence_schedule
 from .sample import sample_documents, starter_questions
+from .video import (
+    FORMATS,
+    VideoResult,
+    build_subtitles,
+    build_timeline,
+    render_frame,
+    render_video,
+    video_cache_key,
+    voice_for,
+)
 from .storyboard import (
     Scene,
     Storyboard,
@@ -55,4 +66,12 @@ __all__ = [
     "storyboard_to_json",
     "storyboard_to_markdown",
     "update_scene",
+    "FORMATS",
+    "VideoResult",
+    "build_subtitles",
+    "build_timeline",
+    "render_frame",
+    "render_video",
+    "video_cache_key",
+    "voice_for",
 ]
