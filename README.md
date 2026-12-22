@@ -1,16 +1,17 @@
 # 📄 AI PDF Assistant
 
 Upload one or more PDFs, ask questions, and get answers with **source file
-+ page citations** — or summarize the whole document in key points.
++ page citations**, summarize the whole document in key points, or
+**explain the whole PDF as editable cartoon scenes**.
 No PDF handy? Press **▶️ Try sample PDFs** and demo it in one click.
 
-> **Live demo:** coming with the Streamlit Community Cloud deployment
-> (Update 2). The link will be added here once the app is deployed —
-> no placeholder URL is claimed before it exists.
+> **Live demo:** https://ai-pdf-assistant-dhruv.streamlit.app/
+> (free no-key mode; the Groq key is added at last in host secrets)
 
-> **Roadmap:** the next big update explains the whole PDF as a **cartoon
-> animation** (editable narration script → animated scenes with captions →
-> voice + MP4 download), similar in spirit to DistilBook.
+> **Cartoon explainer:** Update 3 adds the editable storyboard
+> (script → scenes). Next: animated player with captions (Update 4),
+> then voice + MP4 download (Update 5) — an original free version of
+> the PDF-to-cartoon idea, similar in spirit to DistilBook.
 
 ## Preview
 
@@ -20,6 +21,19 @@ and a summary in one click.
 
 ## Features
 
+- **🎬 Explain as Cartoon (storyboard)** — turn the whole PDF into
+  editable cartoon scenes: choose language (English/Hindi/Hinglish),
+  audience (Kids/Student/General), length (~1/3/5 minutes ≈ 5/8/12
+  scenes), and style (Cartoon Classroom / Hand-drawn Whiteboard /
+  Motion Explainer). Each scene has a title, simple narration script,
+  visual description, on-screen caption, icon, duration estimate, and
+  source file + page citation. Edit, move, or delete scenes, then
+  download the storyboard as Markdown or JSON. In free no-key mode the
+  narration is selected from the PDF's own sentences across the whole
+  document (intro + concepts + recap); Hindi/Hinglish localizes labels
+  and intro/recap, while full Hindi/Hinglish rewriting activates when
+  the Groq key is added at last. Long PDFs are condensed evenly and
+  the app says how many pages the scenes cover — never silently.
 - **One-click sample PDFs** — two built-in documents (water cycle +
   photosynthesis) generated in code, loaded through the same pipeline as
   real uploads, so anyone can try cited answers instantly
@@ -48,6 +62,10 @@ PDFs / sample PDFs ──► pdfplumber (page-aware extraction)
      ──► TF-IDF index (free, local, no model download)
      ──► top passages ──► Groq / OpenAI (grounded, cited)
                       └─► or extractive answer from the passages (no key)
+     ──► storyboard: sentences sampled evenly across the whole document
+         ──► intro + concept scenes + recap (editable, cited)
+         ──► or strict-JSON scenes from Groq/OpenAI when a key is set
+             (validated; any failure falls back to extractive scenes)
 ```
 
 Retrieval uses a small pure-Python TF-IDF index with cosine similarity.
@@ -66,6 +84,7 @@ pdf_assistant/
   core.py                 extraction, chunking, TF-IDF, extractive answer/summary, chat export
   llm.py                  Groq/OpenAI provider selection, mode label, grounded Q&A, summary
   sample.py               built-in sample PDFs (generated in code) + starter questions
+  storyboard.py           cartoon scenes: extractive + LLM JSON, validation, edit/export
 tests/                    automated tests (sample PDFs generated in code, LLM mocked)
 DEPLOYMENT.md             step-by-step free deployment guide
 ```
@@ -122,6 +141,10 @@ Or locally, copy `.env.example` to `.env` / export the variables:
 - Scanned/image PDFs have no readable text yet — OCR is planned
 - Summaries of long documents use at most 40 evenly spaced sections and
   tell the user when that cap applies
+- Storyboards are a condensed explanation (5/8/12 scenes); coverage
+  (pages covered / total) is shown, and full Hindi/Hinglish narration
+  rewriting needs the Groq key added at last — no-key mode never
+  fake-translates the document's sentences
 
 ## Tests
 
@@ -133,9 +156,8 @@ python -m pytest tests/ -q
 ## Roadmap
 
 1. ✅ Smart Q&A foundation
-2. ✅ Better UI + sample PDFs + live-demo preparation
-   (live screenshot to be added after deployment)
-3. Cartoon storyboard: whole-PDF narration script you can edit
+2. ✅ Better UI + sample PDFs + live Streamlit demo
+3. ✅ Cartoon storyboard: whole-PDF narration script you can edit
 4. Animated cartoon player with captions
 5. Voice narration + MP4 download
 6. Company-ready polish: bug hunt, demo video, architecture docs

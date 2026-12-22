@@ -5,6 +5,8 @@ download chat, duplicate/scanned/corrupt handling, caching, Groq-first /
 OpenAI optional / free no-key extractive fallback.
 Update 2: polished UI, one-click sample PDFs, starter questions, mode
 indicator, deployment-ready theme.
+Update 3: cartoon storyboard — editable scenes explaining the whole PDF
+(player/voice come in Updates 4-5; Groq key added at last).
 
 Keys are read from Streamlit secrets / environment only and are never
 displayed or logged. Uploaded files are processed in memory for the
@@ -14,6 +16,7 @@ the relevant passages are sent to that provider to write the answer.
 
 from __future__ import annotations
 
+import html
 import os
 
 import streamlit as st
@@ -27,6 +30,18 @@ from pdf_assistant.core import (
 )
 from pdf_assistant.llm import answer_question, mode_label, select_provider, summarize
 from pdf_assistant.sample import sample_documents, starter_questions
+from pdf_assistant.storyboard import (
+    AUDIENCES,
+    LANGUAGES,
+    STYLES,
+    delete_scene,
+    generate_storyboard,
+    move_scene,
+    storyboard_from_dict,
+    storyboard_to_json,
+    storyboard_to_markdown,
+    update_scene,
+)
 
 st.set_page_config(
     page_title="AI PDF Assistant",
@@ -79,6 +94,20 @@ CSS = """
 }
 .pdf-mode b { color: #0b3d2e; }
 .pdf-mode p { color: #24382f; margin: 0.25rem 0 0 0; font-size: 0.9rem; line-height: 1.45; }
+.scene-card {
+  color: #14231e;
+  border: 1.5px solid #b9d6c8;
+  border-radius: 14px;
+  padding: 1rem 1.1rem;
+  margin: 0.7rem 0;
+}
+.scene-card h3 { color: #0b3d2e; margin: 0 0 0.4rem 0; font-size: 1.12rem; }
+.scene-card p { color: #1d2f27; margin: 0.3rem 0; line-height: 1.55; }
+.scene-card .scene-meta { color: #3d5548; font-size: 0.88rem; }
+.scene-card .scene-caption {
+  display: inline-block; background: #0b3d2e; color: #ffffff;
+  border-radius: 8px; padding: 0.18rem 0.6rem; font-weight: 600;
+}
 .pdf-footer { color: #43564d; font-size: 0.88rem; line-height: 1.55; margin-top: 1.2rem; }
 @media (max-width: 640px) {
   .pdf-hero { padding: 1.05rem 1.1rem 0.95rem 1.1rem; }
@@ -136,6 +165,170 @@ def ask(question: str, processed, index, env: dict[str, str]) -> None:
     )
 
 
+
+SCENE_BACKGROUNDS = ["#eef6f3", "#fff7e6", "#eaf2ff", "#fdeef4", "#f1eafd"]
+
+
+def _set_storyboard(storyboard, signature) -> None:
+    st.session_state.storyboard = storyboard.to_dict()
+    st.session_state.storyboard_signature = signature
+    st.session_state.storyboard_version = (
+        st.session_state.get("storyboard_version", 0) + 1)
+
+
+def render_storyboard(processed, env, ready, provider, signature) -> None:
+    """Update 3: settings + editable cartoon scene cards + downloads."""
+    st.subheader("🎬 Explain as Cartoon")
+    st.caption(
+        "Turn the whole PDF into editable cartoon scenes first — check "
+        "and edit the script here. The animated player comes in "
+        "Update 4, voice + MP4 in Update 5."
+    )
+    col_lang, col_aud, col_len, col_style = st.columns(4)
+    with col_lang:
+        language = st.selectbox("Language", LANGUAGES, key="sb_language")
+    with col_aud:
+        audience = st.selectbox("Audience", AUDIENCES, index=1,
+                                key="sb_audience")
+    with col_len:
+        length_label = st.selectbox(
+            "Length", ["~1 minute", "~3 minutes", "~5 minutes"], index=1,
+            key="sb_length")
+    with col_style:
+        style = st.selectbox("Style", STYLES, key="sb_style")
+    target_minutes = int(length_label.split()[0].strip("~"))
+
+    if language != "English" and provider is None:
+        st.info(
+            f"In free no-key mode, {language} labels and intro/recap are "
+            "localized, but scene narration stays in the PDF's own "
+            "language. Full Hindi/Hinglish rewriting activates when the "
+            "Groq key is added at last in host secrets."
+        )
+    if not ready:
+        st.caption(
+            "Upload a PDF or press ▶️ Try sample PDFs in the sidebar, "
+            "then generate your cartoon storyboard."
+        )
+    if st.button("🎬 Generate cartoon storyboard", disabled=not ready,
+                 type="primary", use_container_width=True):
+        total_pages = sum(f.pages for f in processed.usable_files)
+        with st.spinner("Writing your cartoon scenes…"):
+            storyboard = generate_storyboard(
+                processed.chunks, env, language=language,
+                audience=audience, style=style,
+                target_minutes=target_minutes, total_pages=total_pages)
+        _set_storyboard(storyboard, signature)
+        st.rerun()
+
+    data = st.session_state.get("storyboard")
+    if not data:
+        return
+    if st.session_state.get("storyboard_signature") != signature:
+        st.info("Your documents changed — generate the storyboard again "
+                "so the scenes match the current PDFs.")
+        return
+    storyboard = storyboard_from_dict(data)
+    version = st.session_state.get("storyboard_version", 0)
+
+    minutes, seconds = divmod(storyboard.total_seconds, 60)
+    coverage = storyboard.coverage or {}
+    st.markdown(
+        f"**{storyboard.title}** · {len(storyboard.scenes)} scenes · "
+        f"~{minutes} min {seconds:02d} sec · {storyboard.total_words} "
+        f"narration words · Mode: {storyboard.mode}"
+    )
+    if coverage:
+        st.caption(
+            f"Coverage: {coverage.get('page_count_covered', '?')} of "
+            f"{coverage.get('total_pages', '?')} pages across "
+            f"{', '.join(coverage.get('files', []))}."
+        )
+    if storyboard.notice:
+        st.info(storyboard.notice)
+
+    col_md, col_json = st.columns(2)
+    with col_md:
+        st.download_button(
+            "⬇️ Download storyboard (Markdown)",
+            data=storyboard_to_markdown(storyboard),
+            file_name="cartoon-storyboard.md", mime="text/markdown",
+            use_container_width=True)
+    with col_json:
+        st.download_button(
+            "⬇️ Download storyboard (JSON)",
+            data=storyboard_to_json(storyboard),
+            file_name="cartoon-storyboard.json", mime="application/json",
+            use_container_width=True)
+
+    for index, scene in enumerate(storyboard.scenes):
+        background = SCENE_BACKGROUNDS[index % len(SCENE_BACKGROUNDS)]
+        st.markdown(
+            f'<div class="scene-card" style="background:{background}">'
+            f"<h3>{html.escape(scene.icon)} Scene {scene.number}: "
+            f"{html.escape(scene.title)}</h3>"
+            f"<p>{html.escape(scene.narration)}</p>"
+            f'<p class="scene-meta">🎨 {html.escape(scene.visual_type)} · '
+            f"{html.escape(scene.visual_description)}</p>"
+            f'<p><span class="scene-caption">'
+            f"{html.escape(scene.on_screen_text)}</span></p>"
+            f'<p class="scene-meta">Source: '
+            f"{html.escape(scene.citation)} · "
+            f"~{scene.estimated_seconds} seconds</p></div>",
+            unsafe_allow_html=True,
+        )
+        with st.expander(f"✏️ Edit scene {scene.number}"):
+            st.text_input("Scene title", value=scene.title,
+                          key=f"sb_title_{version}_{index}")
+            st.text_area("Narration (spoken script)",
+                         value=scene.narration,
+                         key=f"sb_narration_{version}_{index}")
+            st.text_area("Visual description",
+                         value=scene.visual_description,
+                         key=f"sb_visual_{version}_{index}")
+            st.text_input("On-screen text", value=scene.on_screen_text,
+                          key=f"sb_caption_{version}_{index}")
+            col_save, col_up, col_down, col_del = st.columns(4)
+            with col_save:
+                if st.button("💾 Save scene",
+                             key=f"sb_save_{version}_{index}",
+                             use_container_width=True):
+                    edited = update_scene(
+                        storyboard, index,
+                        title=st.session_state[f"sb_title_{version}_{index}"],
+                        narration=st.session_state[
+                            f"sb_narration_{version}_{index}"],
+                        visual_description=st.session_state[
+                            f"sb_visual_{version}_{index}"],
+                        on_screen_text=st.session_state[
+                            f"sb_caption_{version}_{index}"],
+                    )
+                    _set_storyboard(edited, signature)
+                    st.rerun()
+            with col_up:
+                if st.button("⬆️ Move up", key=f"sb_up_{version}_{index}",
+                             disabled=index == 0, use_container_width=True):
+                    _set_storyboard(move_scene(storyboard, index, -1),
+                                    signature)
+                    st.rerun()
+            with col_down:
+                if st.button("⬇️ Move down",
+                             key=f"sb_down_{version}_{index}",
+                             disabled=index == len(storyboard.scenes) - 1,
+                             use_container_width=True):
+                    _set_storyboard(move_scene(storyboard, index, 1),
+                                    signature)
+                    st.rerun()
+            with col_del:
+                if st.button("🗑️ Delete scene",
+                             key=f"sb_del_{version}_{index}",
+                             disabled=len(storyboard.scenes) <= 1,
+                             use_container_width=True):
+                    _set_storyboard(delete_scene(storyboard, index),
+                                    signature)
+                    st.rerun()
+
+
 def main() -> None:
     env = load_env()
     provider = select_provider(env)
@@ -147,6 +340,10 @@ def main() -> None:
         st.session_state.summary = None
     if "sample_loaded" not in st.session_state:
         st.session_state.sample_loaded = False
+    if "storyboard" not in st.session_state:
+        st.session_state.storyboard = None
+        st.session_state.storyboard_signature = None
+        st.session_state.storyboard_version = 0
 
     st.markdown(CSS, unsafe_allow_html=True)
     st.markdown(
@@ -154,8 +351,8 @@ def main() -> None:
         <div class="pdf-hero">
           <h1>📄 AI PDF Assistant</h1>
           <p>Upload a PDF, ask anything, and get a clear answer with the
-          exact source file and page number — or summarize the whole
-          document in key points.</p>
+          exact source file and page number, summarize it in key
+          points, or explain the whole PDF as editable cartoon scenes.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -223,9 +420,9 @@ def main() -> None:
                 st.rerun()
         st.divider()
         st.markdown(
-            "**Coming in Update 3:** explain the whole PDF as a cartoon "
-            "animation — editable script, animated scenes with captions, "
-            "then voice + MP4 download. 🎬"
+            "**🎬 New:** explain the whole PDF as editable cartoon "
+            "scenes below. Animated player (Update 4) and voice + MP4 "
+            "(Update 5) come next."
         )
 
     uploads: list[tuple[str, bytes]] = []
@@ -334,6 +531,13 @@ def main() -> None:
                     for source in summary.sources:
                         st.write(f"- {source['file']}, page {source['page']}")
 
+    signature = (
+        tuple(doc_names),
+        len(processed.chunks) if processed else 0,
+        sum(f.chars for f in processed.files) if processed else 0,
+    )
+    render_storyboard(processed, env, ready, provider, signature)
+
     st.subheader("💬 Chat")
     if ready and not st.session_state.messages:
         st.caption(
@@ -370,9 +574,9 @@ def main() -> None:
             if provider is not None
             else "In free no-key mode, nothing leaves this app."
         )
-        + "<br>🎬 Roadmap: cartoon-animation explainer for the whole PDF "
-        "(Update 3), animated player with captions (Update 4), voice + "
-        "MP4 download (Update 5).</p>",
+        + "<br>🎬 Cartoon storyboard is ready above (Update 3); "
+        "animated player with captions (Update 4) and voice + MP4 "
+        "download (Update 5) come next.</p>",
         unsafe_allow_html=True,
     )
 
