@@ -1,9 +1,10 @@
-"""Cartoon storyboard generation (Update 3).
+"""Cartoon storyboard generation (Updates 3-4).
 
 Turns the uploaded PDF(s) into an editable list of cartoon scenes — the
-"brain" of the cartoon explainer. The animated player is Update 4 and
-voice/MP4 export is Update 5; this update produces the script/storyboard
-the user can check and edit first, like a narration script review step.
+"brain" of the cartoon explainer. Update 4 adds 3-5 short callout
+points per scene (revealed one by one by the animated player in
+``player.py``); voice/MP4 export is Update 5. The user checks and
+edits the script/storyboard first, like a narration script review step.
 
 Two generation paths:
 
@@ -109,6 +110,8 @@ class Scene:
     visual_type: str = "diagram"
     icon: str = "🎬"
     keywords: list[str] = field(default_factory=list)
+    # 3-5 short labelled points the player reveals one by one (Update 4).
+    callouts: list[str] = field(default_factory=list)
     source_file: str = ""
     source_pages: list[int] = field(default_factory=list)
     estimated_seconds: int = 8
@@ -171,6 +174,102 @@ _KEYWORD_STOP = {"called", "happens", "no", "matters", "also", "together",
 def _keywords(text: str, count: int = 4) -> list[str]:
     freq = Counter(w for w in tokenize(text) if w not in _KEYWORD_STOP)
     return [word for word, _ in freq.most_common(count)]
+
+
+def _shorten_phrase(text: str, max_words: int = 8) -> str:
+    """Shorten a source sentence/clause into a callout label.
+
+    Only the document's own words are kept (first clause, trimmed) —
+    callouts never invent facts.
+    """
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip(" \t\"'“”")
+    if not cleaned:
+        return ""
+    clauses = [c.strip() for c in re.split(r"[,;:—–]", cleaned) if c.strip()]
+    clause = next((c for c in clauses if len(c.split()) >= 4),
+                  clauses[0] if clauses else cleaned)
+    words = clause.split()
+    if len(words) > max_words:
+        words = words[:max_words]
+    while words and words[-1].lower().strip(".,") in {
+            "and", "or", "the", "a", "an", "of", "to", "in", "with",
+            "through", "into", "back"}:
+        words.pop()
+    phrase = " ".join(words).strip(" .,;:!?")
+    return phrase[:1].upper() + phrase[1:] if phrase else ""
+
+
+def derive_callouts(narration: str,
+                    keywords: list[str] | None = None,
+                    title: str = "") -> list[str]:
+    """Derive 3-5 callout points from a scene's narration.
+
+    One shortened label per narration sentence (evenly sampled when
+    there are many), padded from clauses/keywords/title of the same
+    scene when the narration is short. Backward compatible: scenes
+    saved before Update 4 simply get callouts derived on load.
+    """
+    text = re.sub(r"\s+", " ", (narration or "")).strip()
+    sentences = [s.strip() for s in
+                 re.split(r"(?<=[.!?।])\s+", text) if len(s.strip()) > 8]
+    if not sentences and text:
+        sentences = [text]
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(phrase: str) -> None:
+        key = phrase.lower()
+        if phrase and len(phrase) >= 3 and key not in seen:
+            seen.add(key)
+            candidates.append(phrase[:80])
+
+    for sentence in sentences:
+        add(_shorten_phrase(sentence))
+    if len(candidates) > 5:  # keep order, sample evenly across scene
+        step = len(candidates) / 5
+        candidates = [candidates[int(i * step)] for i in range(5)]
+        seen = {c.lower() for c in candidates}
+    if len(candidates) < 3:  # pad from the same narration's clauses
+        for sentence in sentences:
+            for clause in re.split(r"[,;:—–]", sentence):
+                if len(clause.split()) >= 3:
+                    add(_shorten_phrase(clause))
+                if len(candidates) >= 3:
+                    break
+            if len(candidates) >= 3:
+                break
+    if len(candidates) < 3:
+        for keyword in keywords or []:
+            add(str(keyword).strip().title())
+            if len(candidates) >= 3:
+                break
+    if len(candidates) < 3 and title:
+        add(_shorten_phrase(title))
+    if len(candidates) < 3 and text:  # last resort: narration chunks
+        words = text.split()
+        for i in range(0, len(words), 5):
+            add(_shorten_phrase(" ".join(words[i:i + 5])))
+            if len(candidates) >= 3:
+                break
+    return candidates[:5]
+
+
+def _clean_callouts(raw, narration: str, keywords: list[str],
+                    title: str) -> list[str]:
+    """Validate callouts from JSON/editing; derive when missing."""
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    cleaned: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            text = re.sub(r"\s+", " ", str(item)).strip()[:80]
+            if text and text.lower() not in {c.lower() for c in cleaned}:
+                cleaned.append(text)
+    cleaned = cleaned[:5]
+    if not cleaned:
+        return derive_callouts(narration, keywords, title)
+    return cleaned
 
 
 def _icon_for(text: str, visual_type: str) -> str:
@@ -326,7 +425,10 @@ def extractive_storyboard(
         visual_description=_visual_description(
             style, audience, "title", intro_keywords),
         on_screen_text=topic[:60], visual_type="title", icon="🎬",
-        keywords=intro_keywords, source_file=first.source,
+        keywords=intro_keywords,
+        callouts=derive_callouts(
+            labels["intro"].format(topic=topic), intro_keywords, topic),
+        source_file=first.source,
         source_pages=[first.page],
     ))
 
@@ -366,6 +468,7 @@ def extractive_storyboard(
                 style, audience, visual_type, keywords),
             on_screen_text=scene_title[:60], visual_type=visual_type,
             icon=_icon_for(narration, visual_type), keywords=keywords,
+            callouts=derive_callouts(narration, keywords, scene_title),
             source_file=picked[0][2].source, source_pages=pages,
         ))
 
@@ -378,7 +481,12 @@ def extractive_storyboard(
         visual_description=_visual_description(
             style, audience, "summary", recap_keywords),
         on_screen_text=labels["recap_title"], visual_type="summary",
-        icon="🏁", keywords=recap_keywords, source_file=last.source,
+        icon="🏁", keywords=recap_keywords,
+        callouts=derive_callouts(
+            labels["recap"].format(
+                keywords=", ".join(recap_keywords) or topic),
+            recap_keywords, labels["recap_title"]),
+        source_file=last.source,
         source_pages=[last.page],
     ))
 
@@ -441,9 +549,11 @@ def validate_storyboard(data: dict) -> Storyboard:
         keywords = raw.get("keywords") or _keywords(narration, 4)
         if isinstance(keywords, str):
             keywords = [k.strip() for k in keywords.split(",") if k.strip()]
+        keywords = [str(k) for k in keywords][:6]
+        scene_title = str(raw.get("title") or f"Scene {i}").strip()[:120]
         scenes.append(Scene(
             number=i,
-            title=str(raw.get("title") or f"Scene {i}").strip()[:120],
+            title=scene_title,
             narration=narration,
             visual_description=str(
                 raw.get("visual_description") or
@@ -453,7 +563,9 @@ def validate_storyboard(data: dict) -> Storyboard:
             ).strip()[:80],
             visual_type=visual_type,
             icon=str(raw.get("icon") or _icon_for(narration, visual_type)),
-            keywords=[str(k) for k in keywords][:6],
+            keywords=keywords,
+            callouts=_clean_callouts(raw.get("callouts"), narration,
+                                     keywords, scene_title),
             source_file=str(raw.get("source_file") or "").strip(),
             source_pages=sorted(set(pages)),
         ))
@@ -491,7 +603,7 @@ def update_scene(storyboard: Storyboard, index: int, **fields) -> Storyboard:
     if not 0 <= index < len(data["scenes"]):
         raise IndexError("Scene index out of range.")
     allowed = {"title", "narration", "visual_description",
-               "on_screen_text", "visual_type", "icon"}
+               "on_screen_text", "visual_type", "icon", "callouts"}
     for key, value in fields.items():
         if key in allowed:
             data["scenes"][index][key] = value
@@ -565,6 +677,12 @@ def storyboard_to_markdown(storyboard: Storyboard) -> str:
         lines.append("")
         lines.append(f"**On-screen text:** {scene.on_screen_text}")
         lines.append("")
+        if scene.callouts:
+            lines.append("**Callout points (revealed one by one):**")
+            lines.append("")
+            for number, callout in enumerate(scene.callouts, start=1):
+                lines.append(f"{number}. {callout}")
+            lines.append("")
         lines.append(f"**Source:** {scene.citation} · "
                      f"~{scene.estimated_seconds} seconds")
         lines.append("")
@@ -636,6 +754,8 @@ def generate_storyboard(
             "\"narration\": str, \"visual_description\": str, "
             "\"on_screen_text\": str, \"visual_type\": one of "
             f"{VISUAL_TYPES}, \"icon\": emoji, \"keywords\": [str], "
+            "\"callouts\": [3-5 short labelled points from the narration, "
+            "revealed one by one], "
             "\"source_file\": str, \"source_pages\": [int]}]}. "
             "source_file/source_pages must match the citations in the "
             f"context.\n\nContext:\n{context}")},

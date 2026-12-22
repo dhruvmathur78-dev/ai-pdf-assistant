@@ -1,7 +1,7 @@
 """AI PDF Assistant core package.
 
 Update 1: smart Q&A foundation. Update 2: sample documents + UI polish.
-Update 3: cartoon storyboard generation.
+Update 3: cartoon storyboard generation. Update 4: animated player.
 """
 
 from .core import (
@@ -12,11 +12,13 @@ from .core import (
     process_uploads,
 )
 from .llm import AnswerResult, answer_question, mode_label, select_provider, summarize
+from .player import build_player_html, callout_schedule, sentence_schedule
 from .sample import sample_documents, starter_questions
 from .storyboard import (
     Scene,
     Storyboard,
     delete_scene,
+    derive_callouts,
     extractive_storyboard,
     generate_storyboard,
     move_scene,
@@ -41,7 +43,11 @@ __all__ = [
     "summarize",
     "Scene",
     "Storyboard",
+    "build_player_html",
+    "callout_schedule",
     "delete_scene",
+    "derive_callouts",
+    "sentence_schedule",
     "extractive_storyboard",
     "generate_storyboard",
     "move_scene",

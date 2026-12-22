@@ -5,8 +5,9 @@ download chat, duplicate/scanned/corrupt handling, caching, Groq-first /
 OpenAI optional / free no-key extractive fallback.
 Update 2: polished UI, one-click sample PDFs, starter questions, mode
 indicator, deployment-ready theme.
-Update 3: cartoon storyboard — editable scenes explaining the whole PDF
-(player/voice come in Updates 4-5; Groq key added at last).
+Update 3: cartoon storyboard — editable scenes explaining the whole PDF.
+Update 4: animated cartoon player — callouts reveal one by one with
+captions (voice/MP4 in Update 5; Groq key added at last).
 
 Keys are read from Streamlit secrets / environment only and are never
 displayed or logged. Uploaded files are processed in memory for the
@@ -20,6 +21,7 @@ import html
 import os
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from pdf_assistant.core import (
     MAX_FILES,
@@ -29,6 +31,7 @@ from pdf_assistant.core import (
     process_uploads,
 )
 from pdf_assistant.llm import answer_question, mode_label, select_provider, summarize
+from pdf_assistant.player import build_player_html
 from pdf_assistant.sample import sample_documents, starter_questions
 from pdf_assistant.storyboard import (
     AUDIENCES,
@@ -108,6 +111,9 @@ CSS = """
   display: inline-block; background: #0b3d2e; color: #ffffff;
   border-radius: 8px; padding: 0.18rem 0.6rem; font-weight: 600;
 }
+.scene-card .scene-callouts { color: #1d2f27; margin: 0.35rem 0 0.35rem 1.15rem;
+  padding: 0; line-height: 1.5; }
+.scene-card .scene-callouts li { margin: 0.12rem 0; }
 .pdf-footer { color: #43564d; font-size: 0.88rem; line-height: 1.55; margin-top: 1.2rem; }
 @media (max-width: 640px) {
   .pdf-hero { padding: 1.05rem 1.1rem 0.95rem 1.1rem; }
@@ -177,12 +183,13 @@ def _set_storyboard(storyboard, signature) -> None:
 
 
 def render_storyboard(processed, env, ready, provider, signature) -> None:
-    """Update 3: settings + editable cartoon scene cards + downloads."""
+    """Updates 3-4: settings, animated player, editable scenes, downloads."""
     st.subheader("🎬 Explain as Cartoon")
     st.caption(
-        "Turn the whole PDF into editable cartoon scenes first — check "
-        "and edit the script here. The animated player comes in "
-        "Update 4, voice + MP4 in Update 5."
+        "Turn the whole PDF into editable cartoon scenes, check the "
+        "script, then press Play in the animated player — callout "
+        "points reveal one by one with captions. Voice + MP4 download "
+        "comes in Update 5."
     )
     col_lang, col_aud, col_len, col_style = st.columns(4)
     with col_lang:
@@ -223,6 +230,11 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
 
     data = st.session_state.get("storyboard")
     if not data:
+        if ready:
+            st.caption(
+                "▶️ Generate the storyboard and the animated cartoon "
+                "player will appear here, ready to play."
+            )
         return
     if st.session_state.get("storyboard_signature") != signature:
         st.info("Your documents changed — generate the storyboard again "
@@ -247,6 +259,20 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
     if storyboard.notice:
         st.info(storyboard.notice)
 
+    # Update 4: animated player, rebuilt from the current storyboard
+    # state on every run so edits/regeneration are reflected at once.
+    st.subheader("▶️ Watch cartoon")
+    st.caption(
+        "Press Play: each scene's callout points appear one by one "
+        "with captions and the source page. Timing is estimated from "
+        "the narration until voice sync arrives in Update 5."
+    )
+    player_html = build_player_html(storyboard)
+    if hasattr(st, "iframe"):  # Streamlit >= 1.5x; older hosts fall back
+        st.iframe(player_html, height=840)
+    else:
+        components.html(player_html, height=840, scrolling=True)
+
     col_md, col_json = st.columns(2)
     with col_md:
         st.download_button(
@@ -263,11 +289,21 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
 
     for index, scene in enumerate(storyboard.scenes):
         background = SCENE_BACKGROUNDS[index % len(SCENE_BACKGROUNDS)]
+        callouts_html = ""
+        if scene.callouts:
+            items = "".join(
+                f"<li>{html.escape(callout)}</li>"
+                for callout in scene.callouts)
+            callouts_html = (
+                '<p class="scene-meta"><b>Callout points</b> '
+                "(revealed one by one in the player):</p>"
+                f'<ol class="scene-callouts">{items}</ol>')
         st.markdown(
             f'<div class="scene-card" style="background:{background}">'
             f"<h3>{html.escape(scene.icon)} Scene {scene.number}: "
             f"{html.escape(scene.title)}</h3>"
             f"<p>{html.escape(scene.narration)}</p>"
+            f"{callouts_html}"
             f'<p class="scene-meta">🎨 {html.escape(scene.visual_type)} · '
             f"{html.escape(scene.visual_description)}</p>"
             f'<p><span class="scene-caption">'
@@ -288,6 +324,12 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
                          key=f"sb_visual_{version}_{index}")
             st.text_input("On-screen text", value=scene.on_screen_text,
                           key=f"sb_caption_{version}_{index}")
+            st.text_area(
+                "Callout points (one per line, 3-5)",
+                value="\n".join(scene.callouts),
+                key=f"sb_callouts_{version}_{index}",
+                help="Short labelled points the player reveals one by "
+                     "one during this scene.")
             col_save, col_up, col_down, col_del = st.columns(4)
             with col_save:
                 if st.button("💾 Save scene",
@@ -302,6 +344,8 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
                             f"sb_visual_{version}_{index}"],
                         on_screen_text=st.session_state[
                             f"sb_caption_{version}_{index}"],
+                        callouts=st.session_state[
+                            f"sb_callouts_{version}_{index}"],
                     )
                     _set_storyboard(edited, signature)
                     st.rerun()
@@ -420,9 +464,9 @@ def main() -> None:
                 st.rerun()
         st.divider()
         st.markdown(
-            "**🎬 New:** explain the whole PDF as editable cartoon "
-            "scenes below. Animated player (Update 4) and voice + MP4 "
-            "(Update 5) come next."
+            "**🎬 New:** explain the whole PDF as cartoon scenes and "
+            "watch them in the animated player below. Voice + MP4 "
+            "download (Update 5) comes next."
         )
 
     uploads: list[tuple[str, bytes]] = []
@@ -574,9 +618,9 @@ def main() -> None:
             if provider is not None
             else "In free no-key mode, nothing leaves this app."
         )
-        + "<br>🎬 Cartoon storyboard is ready above (Update 3); "
-        "animated player with captions (Update 4) and voice + MP4 "
-        "download (Update 5) come next.</p>",
+        + "<br>🎬 Cartoon storyboard + animated player with captions "
+        "are ready above (Updates 3-4); voice + MP4 download "
+        "(Update 5) comes next.</p>",
         unsafe_allow_html=True,
     )
 
