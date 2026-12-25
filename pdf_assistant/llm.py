@@ -102,7 +102,15 @@ def _urllib_transport(url: str, payload: dict, headers: dict, timeout: float) ->
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **headers},
+        # Explicit User-Agent: Groq's edge (Cloudflare) rejects the default
+        # Python-urllib agent with HTTP 403 (error 1010), seen live 2026-12-25
+        # and earlier on Restaurant AI. Identify the app instead.
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AIPDFAssistant/1.0",
+            **headers,
+        },
         method="POST",
     )
     try:
@@ -122,6 +130,11 @@ def chat_completion(
 ) -> str:
     send = transport or _urllib_transport
     payload = {"model": provider.model, "messages": messages, "temperature": 0.2}
+    if provider.name == "Groq" and "gpt-oss" in provider.model:
+        # Reasoning models can spend the whole completion budget thinking and
+        # return empty visible text; keep reasoning low with room to answer.
+        payload["reasoning_effort"] = "low"
+        payload["max_completion_tokens"] = 2000
     headers = {"Authorization": f"Bearer {provider.api_key}"}
     data = send(f"{provider.base_url}/chat/completions", payload, headers, timeout)
     try:
