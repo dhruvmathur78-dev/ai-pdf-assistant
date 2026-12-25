@@ -776,36 +776,53 @@ def generate_storyboard(
             "source_file/source_pages must match the citations in the "
             f"context.\n\nContext:\n{context}")},
     ]
-    try:
-        raw = chat_completion(provider, messages, transport=transport,
-                              timeout=60.0)
-        data = _extract_json(raw)
-        data.update({
-            "language": language, "audience": audience, "style": style,
-            "target_minutes": target_minutes,
-            "mode": f"{provider.name} ({provider.model})",
-        })
-        storyboard = validate_storyboard(data)
-        # Every scene must cite a real source from the document.
-        valid_files = {c.source for c in chunks}
-        if any(s.source_file not in valid_files or not s.source_pages
-               for s in storyboard.scenes):
-            raise ValueError("Provider scenes missing valid citations.")
-        storyboard.coverage = _coverage(chunks, storyboard.scenes,
-                                        total_pages)
-        if capped:
-            storyboard.notice = (
-                f"Long document: the script uses {len(sampled)} evenly "
-                "spaced sections across the whole PDF — a condensed "
-                "explanation, not every line."
-            )
-        return storyboard
-    except Exception as exc:  # provider down / bad JSON -> extractive
-        reason = str(exc)[:120] or "AI provider error."
-        fallback.mode = "No-key extractive mode (fallback)"
-        fallback.notice = (
-            f"{provider.name} storyboard could not be used ({reason}) "
-            "Showing scenes built directly from the document instead. "
-            + (fallback.notice or "")
-        ).strip()
-        return fallback
+    # One automatic retry when the model returns malformed JSON or invalid
+    # scenes (seen live 2026-12-25: first Hindi storyboard hit a JSON parse
+    # error, manual regenerate worked). Provider HTTP errors are not
+    # retried — they would just fail again and waste the user's time.
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            raw = chat_completion(provider, messages, transport=transport,
+                                  timeout=60.0)
+            data = _extract_json(raw)
+            data.update({
+                "language": language, "audience": audience, "style": style,
+                "target_minutes": target_minutes,
+                "mode": f"{provider.name} ({provider.model})",
+            })
+            storyboard = validate_storyboard(data)
+            # Every scene must cite a real source from the document.
+            valid_files = {c.source for c in chunks}
+            if any(s.source_file not in valid_files or not s.source_pages
+                   for s in storyboard.scenes):
+                raise ValueError("Provider scenes missing valid citations.")
+            storyboard.coverage = _coverage(chunks, storyboard.scenes,
+                                            total_pages)
+            if capped:
+                storyboard.notice = (
+                    f"Long document: the script uses {len(sampled)} evenly "
+                    "spaced sections across the whole PDF — a condensed "
+                    "explanation, not every line."
+                )
+            return storyboard
+        except ValueError as exc:  # malformed JSON / invalid scenes
+            last_error = exc
+            if attempt == 0:
+                messages = messages + [{"role": "user", "content": (
+                    "Your previous reply was not valid JSON for the "
+                    "required shape. Reply again with ONLY one valid JSON "
+                    "object, no markdown fences, no commentary, and make "
+                    "sure every string is properly quoted and escaped.")}]
+                continue
+        except Exception as exc:  # provider down -> extractive, no retry
+            last_error = exc
+            break
+    reason = str(last_error)[:120] if last_error else "AI provider error."
+    fallback.mode = "No-key extractive mode (fallback)"
+    fallback.notice = (
+        f"{provider.name} storyboard could not be used ({reason}) "
+        "Showing scenes built directly from the document instead. "
+        + (fallback.notice or "")
+    ).strip()
+    return fallback
