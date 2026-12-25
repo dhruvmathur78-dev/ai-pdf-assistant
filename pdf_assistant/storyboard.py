@@ -121,7 +121,8 @@ class Scene:
         if not self.source_file:
             return ""
         pages = ", ".join(f"p. {p}" for p in self.source_pages) or "p. ?"
-        return f"[{self.source_file}, {pages}]"
+        source = self.source_file.replace("[", "(").replace("]", ")")
+        return f"[{source}, {pages}]"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -527,13 +528,24 @@ def validate_storyboard(data: dict) -> Storyboard:
     raw_scenes = data.get("scenes")
     if not isinstance(raw_scenes, list) or not raw_scenes:
         raise ValueError("Storyboard has no scenes.")
+    if len(raw_scenes) > 30:
+        raise ValueError(
+            f"Storyboard has {len(raw_scenes)} scenes; the maximum is 30. "
+            "Use a shorter length or delete some scenes.")
     scenes: list[Scene] = []
     for i, raw in enumerate(raw_scenes, start=1):
         if not isinstance(raw, dict):
             raise ValueError(f"Scene {i} is not an object.")
         narration = str(raw.get("narration") or "").strip()
         if not narration:
-            raise ValueError(f"Scene {i} has no narration.")
+            raise ValueError(
+                f"Scene {i} has no narration. Write the spoken script "
+                "for this scene, or delete the scene.")
+        if len(narration) > 4000:
+            raise ValueError(
+                f"Scene {i} narration is {len(narration)} characters; "
+                "keep each scene under 4000 characters so voice and "
+                "video stay in sync.")
         visual_type = str(raw.get("visual_type") or "diagram").strip()
         if visual_type not in VISUAL_TYPES:
             visual_type = "diagram"
@@ -543,13 +555,15 @@ def validate_storyboard(data: dict) -> Storyboard:
         pages = []
         for page in pages_raw:
             try:
-                pages.append(int(page))
+                page = int(page)
             except (TypeError, ValueError):
                 continue
+            if 1 <= page <= 100000:
+                pages.append(page)
         keywords = raw.get("keywords") or _keywords(narration, 4)
         if isinstance(keywords, str):
             keywords = [k.strip() for k in keywords.split(",") if k.strip()]
-        keywords = [str(k) for k in keywords][:6]
+        keywords = [str(k).strip()[:40] for k in keywords if str(k).strip()][:6]
         scene_title = str(raw.get("title") or f"Scene {i}").strip()[:120]
         scenes.append(Scene(
             number=i,
@@ -557,17 +571,17 @@ def validate_storyboard(data: dict) -> Storyboard:
             narration=narration,
             visual_description=str(
                 raw.get("visual_description") or
-                "A simple cartoon scene for this point.").strip(),
+                "A simple cartoon scene for this point.").strip()[:600],
             on_screen_text=str(
                 raw.get("on_screen_text") or raw.get("title") or ""
             ).strip()[:80],
             visual_type=visual_type,
-            icon=str(raw.get("icon") or _icon_for(narration, visual_type)),
+            icon=str(raw.get("icon") or _icon_for(narration, visual_type))[:16],
             keywords=keywords,
             callouts=_clean_callouts(raw.get("callouts"), narration,
                                      keywords, scene_title),
             source_file=str(raw.get("source_file") or "").strip(),
-            source_pages=sorted(set(pages)),
+            source_pages=sorted(set(pages))[:20],
         ))
     language = data.get("language") if data.get("language") in LANGUAGES \
         else "English"
@@ -632,6 +646,8 @@ def move_scene(storyboard: Storyboard, index: int,
                direction: int) -> Storyboard:
     """Move a scene up (-1) or down (+1); no-op at the edges."""
     data = storyboard.to_dict()
+    if direction == 0:
+        return storyboard_from_dict(data)
     target = index + (1 if direction > 0 else -1)
     if not (0 <= index < len(data["scenes"])
             and 0 <= target < len(data["scenes"])):

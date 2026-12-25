@@ -38,10 +38,24 @@ STOPWORDS = {
     "why", "will", "with", "does", "do", "can", "about", "into", "than",
     "then", "there", "their", "they", "them", "you", "your", "please",
     "tell", "explain", "describe", "give", "me",
+    # Hinglish question words, so mixed-language questions still match
+    # the document's content words.
+    "kya", "hai", "hain", "hota", "hoti", "hote", "ka", "ki", "ke",
+    "mein", "samjhao", "batao", "kaise", "kyun", "aur", "bhi", "yeh",
+    "woh", "nahi", "karo", "chahiye", "matlab", "wala", "wali",
 }
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+# Unicode-aware tokens: Latin/digits plus combining marks and the
+# Devanagari block (excluding the danda ।), so Hindi words like पानी
+# stay one token instead of vanishing from the index.
+_TOKEN_RE = re.compile(
+    r"(?:[^\W_]|[\u0300-\u036f\u0900-\u0963\u0966-\u097f\u200c\u200d])+")
+_SENTENCE_RE = re.compile(r"(?<=[.!?।])\s+")
+
+
+def markdown_escape(text: str) -> str:
+    """Escape text so PDF/filename content cannot inject Markdown links."""
+    return re.sub(r"([\\`*_\[\]()#<>])", r"\\\1", str(text))
 
 
 @dataclass
@@ -60,7 +74,8 @@ class Chunk:
 
     @property
     def citation(self) -> str:
-        return f"[{self.source}, p. {self.page}]"
+        source = self.source.replace("[", "(").replace("]", ")")
+        return f"[{source}, p. {self.page}]"
 
     def source_dict(self, score: float | None = None) -> dict:
         data = {"file": self.source, "page": self.page, "text": self.text}
@@ -106,8 +121,15 @@ def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def extract_pages(name: str, data: bytes) -> tuple[list[PageText], FileResult]:
-    """Extract page-aware text from one PDF. Never raises for bad input."""
+def extract_pages(
+    name: str, data: bytes, max_pages: int | None = None,
+    total_page_limit: int | None = None,
+) -> tuple[list[PageText], FileResult]:
+    """Extract page-aware text from one PDF. Never raises for bad input.
+
+    The page count is checked *before* extracting any text, so a PDF
+    with thousands of pages is rejected without doing the work.
+    """
     result = FileResult(name=name, content_hash=content_hash(data))
     if not data:
         result.error = "The file is empty."
@@ -116,6 +138,13 @@ def extract_pages(name: str, data: bytes) -> tuple[list[PageText], FileResult]:
         pages: list[PageText] = []
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             result.pages = len(pdf.pages)
+            if max_pages is not None and result.pages > max_pages:
+                limit = total_page_limit or max_pages
+                result.error = (
+                    f"Skipped: this PDF has {result.pages} pages and "
+                    f"together the PDFs would exceed the {limit}-page limit."
+                )
+                return [], result
             for number, page in enumerate(pdf.pages, start=1):
                 # extract_text() returns None for image-only pages.
                 text = page.extract_text() or ""
@@ -195,6 +224,7 @@ def process_uploads(
     all_pages: list[PageText] = []
     messages: list[str] = []
     seen: dict[str, str] = {}
+    used_names: set[str] = set()
     total_pages = 0
 
     if len(uploads) > max_files:
@@ -207,11 +237,26 @@ def process_uploads(
     for name, data in uploads:
         digest = content_hash(data)
         if digest in seen:
+            used_names.add(name)
             files.append(
                 FileResult(name=name, content_hash=digest, duplicate_of=seen[digest],
                            warnings=[f"Duplicate of {seen[digest]} — skipped."])
             )
             continue
+        # Two different PDFs can share a filename (notes.pdf twice).
+        # Give later ones a distinct display name so citations and
+        # per-file stats never merge two documents into one.
+        if name in used_names:
+            stem, dot, ext = name.rpartition(".")
+            suffix = 2
+            candidate = f"{stem} ({suffix}){dot}{ext}" if dot else \
+                f"{name} ({suffix})"
+            while candidate in used_names:
+                suffix += 1
+                candidate = f"{stem} ({suffix}){dot}{ext}" if dot else \
+                    f"{name} ({suffix})"
+            name = candidate
+        used_names.add(name)
         seen[digest] = name
         if len(data) > max_file_bytes:
             files.append(
@@ -221,14 +266,10 @@ def process_uploads(
                 )
             )
             continue
-        pages, result = extract_pages(name, data)
-        if total_pages + result.pages > max_total_pages and result.error is None:
-            result.error = (
-                f"Skipped: together the PDFs would exceed the "
-                f"{max_total_pages}-page limit."
-            )
-            pages = []
-        else:
+        pages, result = extract_pages(
+            name, data, max_pages=max_total_pages - total_pages,
+            total_page_limit=max_total_pages)
+        if result.error is None:
             total_pages += result.pages
         page_chunks = chunk_pages(pages)
         result.chunks = len(page_chunks)
@@ -309,6 +350,42 @@ NOT_FOUND = (
     "that contains this information."
 )
 
+_GREETINGS = {
+    "hi", "hii", "hiii", "hello", "hey", "namaste", "namaskar",
+    "good morning", "good afternoon", "good evening", "salam",
+    "sat sri akal",
+}
+_THANKS = {"thanks", "thank you", "thankyou", "dhanyavaad", "dhanyawad",
+           "shukriya", "great", "nice", "good", "ok", "okay"}
+
+
+def small_talk_reply(question: str) -> str | None:
+    """Friendly reply for greetings/thanks/empty input, else None.
+
+    Real users say "hii" or "namaste" first; answering "not found in
+    the PDF" to that feels broken.
+    """
+    if not any(char.isalnum() for char in (question or "")):
+        cleaned = ""
+    else:
+        cleaned = re.sub(r"[^a-z ]", "", (question or "").lower())
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if not cleaned:  # e.g. a Hindi question — not small talk
+            return None
+    if not cleaned:
+        return ("Please type a question about your PDF — for example, "
+                "\"What is this document about?\" — or press a starter "
+                "question above.")
+    if cleaned in _GREETINGS:
+        return ("Hello! 👋 Ask me anything about your PDF(s) and I will "
+                "answer with the exact source file and page number. You "
+                "can also press Summarize PDFs, or generate a cartoon "
+                "explainer below.")
+    if cleaned in _THANKS:
+        return ("You're welcome! Ask another question, summarize the "
+                "PDF, or turn it into a cartoon explainer below.")
+    return None
+
 
 def extractive_answer(question: str, retrieved: list[Retrieved], max_points: int = 4) -> str:
     """Answer from the retrieved passages themselves (no-key mode)."""
@@ -326,7 +403,7 @@ def extractive_answer(question: str, retrieved: list[Retrieved], max_points: int
         # Fall back to the best passage, trimmed, with its citation.
         best = retrieved[0].chunk
         snippet = best.text[:500].strip()
-        return f"From the document: {snippet} {best.citation}"
+        return f"From the document: {markdown_escape(snippet)} {best.citation}"
     candidates.sort(key=lambda c: c[0], reverse=True)
     lines, used = [], set()
     for _, sentence, chunk in candidates:
@@ -334,7 +411,7 @@ def extractive_answer(question: str, retrieved: list[Retrieved], max_points: int
         if key in used:
             continue
         used.add(key)
-        lines.append(f"- {sentence} {chunk.citation}")
+        lines.append(f"- {markdown_escape(sentence)} {chunk.citation}")
         if len(lines) >= max_points:
             break
     return "\n".join(lines)
@@ -359,7 +436,7 @@ def extractive_summary(chunks: list[Chunk], max_points: int = 8) -> str:
             candidates.append((score, sentence, chunk))
     if not candidates:
         first = chunks[0]
-        return f"- {first.text[:400].strip()} {first.citation}"
+        return f"- {markdown_escape(first.text[:400].strip())} {first.citation}"
     candidates.sort(key=lambda c: c[0], reverse=True)
     lines, used, per_page = [], set(), defaultdict(int)
     for _, sentence, chunk in candidates:
@@ -369,7 +446,7 @@ def extractive_summary(chunks: list[Chunk], max_points: int = 8) -> str:
             continue
         used.add(key)
         per_page[page_key] += 1
-        lines.append(f"- {sentence} {chunk.citation}")
+        lines.append(f"- {markdown_escape(sentence)} {chunk.citation}")
         if len(lines) >= max_points:
             break
     return "\n".join(lines)
@@ -378,7 +455,7 @@ def extractive_summary(chunks: list[Chunk], max_points: int = 8) -> str:
 def chat_to_markdown(messages: list[dict], document_names: list[str] | None = None) -> str:
     lines = ["# AI PDF Assistant — chat export", ""]
     if document_names:
-        lines.append("Documents: " + ", ".join(document_names))
+        lines.append("Documents: " + ", ".join(markdown_escape(n) for n in document_names))
         lines.append("")
     for message in messages:
         role = "You" if message.get("role") == "user" else "Assistant"
@@ -390,6 +467,6 @@ def chat_to_markdown(messages: list[dict], document_names: list[str] | None = No
             lines.append("")
             lines.append("Sources:")
             for source in sources:
-                lines.append(f"- {source['file']}, page {source['page']}")
+                lines.append(f"- {markdown_escape(source['file'])}, page {source['page']}")
         lines.append("")
     return "\n".join(lines).strip() + "\n"

@@ -170,7 +170,9 @@ def build_subtitles(segments: list[Segment]) -> tuple[str, str]:
     cues = [s for s in segments if s.kind == "scene" and s.sentence]
     srt_blocks, vtt_blocks = [], ["WEBVTT", ""]
     for number, segment in enumerate(cues, start=1):
-        text = re.sub(r"\s+", " ", segment.sentence).strip()
+        # "-->" inside cue text would corrupt SRT/VTT timing lines.
+        text = re.sub(r"\s+", " ", segment.sentence).strip().replace(
+            "-->", "->")
         srt_blocks.append(
             f"{number}\n{_srt_time(segment.start)} --> "
             f"{_srt_time(segment.end)}\n{text}\n")

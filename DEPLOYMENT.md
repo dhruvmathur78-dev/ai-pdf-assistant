@@ -8,7 +8,8 @@ add the free Groq key last, in the host's own secrets settings.
 - Branch: `main`
 - Main file path: `app.py`
 - Python: 3.12 (Streamlit Community Cloud default; 3.10+ works)
-- Dependencies: only `streamlit` + `pdfplumber` (see `requirements.txt`)
+- Dependencies: `streamlit`, `pdfplumber`, `Pillow`, `edge-tts`,
+  `imageio-ffmpeg` (see `requirements.txt`; all pip-only, free)
 
 ## Option A — Streamlit Community Cloud (first choice, free)
 

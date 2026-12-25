@@ -30,6 +30,7 @@ from pdf_assistant.core import (
     MAX_TOTAL_PAGES,
     TfidfIndex,
     chat_to_markdown,
+    markdown_escape,
     process_uploads,
 )
 from pdf_assistant.llm import answer_question, mode_label, select_provider, summarize
@@ -165,6 +166,8 @@ def index_cached(chunk_keys: tuple[tuple[str, int, int], ...], chunks):
 
 def ask(question: str, processed, index, env: dict[str, str]) -> None:
     """Run one question through search + answer and save it to history."""
+    if not question or not question.strip():
+        return
     st.session_state.messages.append({"role": "user", "content": question})
     with st.spinner("Searching your PDFs…"):
         retrieved = index.search(question, k=5)
@@ -249,13 +252,18 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
         st.info("Your documents changed — generate the storyboard again "
                 "so the scenes match the current PDFs.")
         return
-    storyboard = storyboard_from_dict(data)
+    try:
+        storyboard = storyboard_from_dict(data)
+    except (ValueError, TypeError, KeyError) as exc:
+        st.error(f"This storyboard could not be loaded ({exc}) "
+                 "Generate the storyboard again to continue.")
+        return
     version = st.session_state.get("storyboard_version", 0)
 
     minutes, seconds = divmod(storyboard.total_seconds, 60)
     coverage = storyboard.coverage or {}
     st.markdown(
-        f"**{storyboard.title}** · {len(storyboard.scenes)} scenes · "
+        f"**{markdown_escape(storyboard.title)}** · {len(storyboard.scenes)} scenes · "
         f"~{minutes} min {seconds:02d} sec · {storyboard.total_words} "
         f"narration words · Mode: {storyboard.mode}"
     )
@@ -263,7 +271,7 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
         st.caption(
             f"Coverage: {coverage.get('page_count_covered', '?')} of "
             f"{coverage.get('total_pages', '?')} pages across "
-            f"{', '.join(coverage.get('files', []))}."
+            f"{', '.join(markdown_escape(f) for f in coverage.get('files', []))}."
         )
     if storyboard.notice:
         st.info(storyboard.notice)
@@ -420,11 +428,21 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
                 help="Short labelled points the player reveals one by "
                      "one during this scene.")
             col_save, col_up, col_down, col_del = st.columns(4)
+
+            def _apply(action) -> None:
+                """Scene edits never crash the app on invalid input."""
+                try:
+                    _set_storyboard(action(), signature)
+                except (ValueError, IndexError) as exc:
+                    st.error(str(exc))
+                    return
+                st.rerun()
+
             with col_save:
                 if st.button("💾 Save scene",
                              key=f"sb_save_{version}_{index}",
                              use_container_width=True):
-                    edited = update_scene(
+                    _apply(lambda: update_scene(
                         storyboard, index,
                         title=st.session_state[f"sb_title_{version}_{index}"],
                         narration=st.session_state[
@@ -435,31 +453,24 @@ def render_storyboard(processed, env, ready, provider, signature) -> None:
                             f"sb_caption_{version}_{index}"],
                         callouts=st.session_state[
                             f"sb_callouts_{version}_{index}"],
-                    )
-                    _set_storyboard(edited, signature)
-                    st.rerun()
+                    ))
             with col_up:
                 if st.button("⬆️ Move up", key=f"sb_up_{version}_{index}",
                              disabled=index == 0, use_container_width=True):
-                    _set_storyboard(move_scene(storyboard, index, -1),
-                                    signature)
-                    st.rerun()
+                    _apply(lambda: move_scene(storyboard, index, -1))
             with col_down:
                 if st.button("⬇️ Move down",
                              key=f"sb_down_{version}_{index}",
                              disabled=index == len(storyboard.scenes) - 1,
                              use_container_width=True):
-                    _set_storyboard(move_scene(storyboard, index, 1),
-                                    signature)
-                    st.rerun()
+                    _apply(lambda: move_scene(storyboard, index, 1))
             with col_del:
                 if st.button("🗑️ Delete scene",
                              key=f"sb_del_{version}_{index}",
                              disabled=len(storyboard.scenes) <= 1,
                              use_container_width=True):
-                    _set_storyboard(delete_scene(storyboard, index),
-                                    signature)
-                    st.rerun()
+                    _apply(lambda: delete_scene(storyboard, index))
+
 
 
 def main() -> None:
@@ -502,8 +513,8 @@ def main() -> None:
     with step2:
         st.markdown(
             '<div class="pdf-card"><b>2 · Ask or summarize</b>'
-            "<p>Use a starter question, type your own, or press "
-            "Summarize for key points.</p></div>",
+            "<p>Ask a question, press Summarize for key points, or "
+            "generate a cartoon explainer with voice + MP4.</p></div>",
             unsafe_allow_html=True,
         )
     with step3:
@@ -518,8 +529,8 @@ def main() -> None:
     with st.sidebar:
         st.header("📂 Your PDFs")
         st.markdown(
-            f'<div class="pdf-mode"><b>Mode: {mode_title}</b>'
-            f"<p>{mode_detail}</p></div>",
+            f'<div class="pdf-mode"><b>Mode: {html.escape(mode_title)}</b>'
+            f"<p>{html.escape(mode_detail)}</p></div>",
             unsafe_allow_html=True,
         )
         uploaded = st.file_uploader(
@@ -553,9 +564,9 @@ def main() -> None:
                 st.rerun()
         st.divider()
         st.markdown(
-            "**🎬 New:** explain the whole PDF as cartoon scenes, "
-            "watch them with voice in the animated player, and "
-            "download a narrated MP4 below."
+            "**🎬 Cartoon explainer:** explain the whole PDF as "
+            "editable cartoon scenes, watch them with voice in the "
+            "animated player, and download a narrated MP4 below."
         )
 
     uploads: list[tuple[str, bytes]] = []
@@ -570,22 +581,25 @@ def main() -> None:
         with st.spinner("Reading PDFs…"):
             processed = process_cached(tuple(uploads))
         for message in processed.messages:
-            st.warning(message)
+            st.warning(markdown_escape(message))
         with st.sidebar:
             st.subheader("Loaded documents")
             for result in processed.files:
                 if result.duplicate_of:
-                    st.warning(f"**{result.name}** — duplicate of "
-                               f"{result.duplicate_of}, skipped.")
+                    st.warning(f"**{markdown_escape(result.name)}** — "
+                               f"duplicate of "
+                               f"{markdown_escape(result.duplicate_of)}, skipped.")
                 elif result.error:
-                    st.error(f"**{result.name}** — {result.error}")
+                    st.error(f"**{markdown_escape(result.name)}** — "
+                             f"{markdown_escape(result.error)}")
                 else:
                     st.write(
-                        f"✅ **{result.name}** — {result.pages} pages · "
+                        f"✅ **{markdown_escape(result.name)}** — "
+                        f"{result.pages} pages · "
                         f"{result.chars:,} characters · {result.chunks} sections"
                     )
                     for warning in result.warnings:
-                        st.warning(f"{result.name}: {warning}")
+                        st.warning(markdown_escape(f"{result.name}: {warning}"))
         if processed.chunks:
             keys = tuple((c.source, c.page, c.index) for c in processed.chunks)
             index = index_cached(keys, tuple(processed.chunks))
@@ -662,12 +676,14 @@ def main() -> None:
             if summary.sources:
                 with st.expander("Summary sources"):
                     for source in summary.sources:
-                        st.write(f"- {source['file']}, page {source['page']}")
+                        st.write(f"- {markdown_escape(source['file'])}, "
+                                 f"page {source['page']}")
 
-    signature = (
-        tuple(doc_names),
-        len(processed.chunks) if processed else 0,
-        sum(f.chars for f in processed.files) if processed else 0,
+    # Content hashes: replacing a PDF with a same-name/same-size file
+    # must still invalidate the old storyboard.
+    signature = tuple(
+        (f.name, f.content_hash)
+        for f in (processed.usable_files if processed else [])
     )
     render_storyboard(processed, env, ready, provider, signature)
 
@@ -687,7 +703,8 @@ def main() -> None:
             if message.get("sources"):
                 with st.expander("Sources"):
                     for source in message["sources"]:
-                        st.write(f"**{source['file']}, page {source['page']}**")
+                        st.write(f"**{markdown_escape(source['file'])}, "
+                                 f"page {source['page']}**")
                         st.caption(source["text"][:400])
 
     question = st.chat_input(
@@ -708,7 +725,8 @@ def main() -> None:
             else "In free no-key mode, nothing leaves this app."
         )
         + "<br>🎬 Cartoon storyboard, animated player with voice, "
-        "and narrated MP4 download are ready above (Updates 3-5). "
+        "and narrated MP4 download are ready above (Updates 1-6). "
+        "Built by Dhruv Mathur. "
         "Narration text is sent to the free voice service only when "
         "you press Create MP4.</p>",
         unsafe_allow_html=True,

@@ -24,6 +24,7 @@ from .core import (
     Retrieved,
     extractive_answer,
     extractive_summary,
+    small_talk_reply,
 )
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
@@ -144,6 +145,9 @@ def answer_question(
     env: Mapping[str, str],
     transport: Transport | None = None,
 ) -> AnswerResult:
+    reply = small_talk_reply(question)
+    if reply is not None:
+        return AnswerResult(text=reply, mode="Assistant", sources=[])
     sources = [item.chunk.source_dict(item.score) for item in retrieved]
     if not retrieved:
         return AnswerResult(text=NOT_FOUND, mode="Document search", sources=[])
